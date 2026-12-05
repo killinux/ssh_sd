@@ -31,6 +31,9 @@ if (-not (Get-Command ssh-keygen.exe -ErrorAction SilentlyContinue)) {
 # ---------------------------------------------------------------- 1. install
 Step "Installing OpenSSH Server"
 if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+    Write-Host "Downloading from Windows Update. This usually takes 1-5 minutes."
+    Write-Host "If nothing happens for 10 minutes, press Ctrl+C, install the OpenSSH MSI instead"
+    Write-Host "(see 'Install OpenSSH Server from the MSI' in ctl/windows-setup.md), then run this script again."
     $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cap -and $cap.State -ne 'Installed') {
         Add-WindowsCapability -Online -Name $cap.Name | Out-Null
@@ -38,8 +41,7 @@ if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
 }
 if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
     Fail ("OpenSSH Server could not be installed via Windows Update.`n" +
-          "Try:  winget install Microsoft.OpenSSH.Preview`n" +
-          "then run this script again.")
+          "Install the OpenSSH MSI instead (see ctl/windows-setup.md), then run this script again.")
 }
 Start-Service sshd
 Set-Service -Name sshd -StartupType Automatic
@@ -55,12 +57,16 @@ New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell `
 Step "Restricting sshd to localhost and key-only login"
 $cfg = Join-Path $SshDataDir 'sshd_config'
 if (-not (Test-Path $cfg)) { Fail "$cfg not found. sshd did not create its config on first start." }
-$lines = Get-Content $cfg
-if ($lines -notcontains 'ListenAddress 127.0.0.1') {
-    Copy-Item $cfg "$cfg.bak" -Force
-    # Must go at the top: settings after the trailing "Match Group administrators" block only apply to that group.
-    Set-Content -Encoding ascii -Path $cfg -Value (@('ListenAddress 127.0.0.1', 'PasswordAuthentication no') + $lines)
-    Write-Host "sshd_config updated (backup: $cfg.bak)."
+$wanted = @('ListenAddress 127.0.0.1', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no')
+$lines = @(Get-Content $cfg)
+$missing = @($wanted | Where-Object { $lines -notcontains $_ })
+if ($missing.Count -gt 0) {
+    if (-not (Test-Path "$cfg.bak")) { Copy-Item $cfg "$cfg.bak" }
+    # Must go at the top: settings after the trailing "Match Group administrators" block only apply to
+    # that group, and sshd uses the first value it reads for each setting.
+    $rest = @($lines | Where-Object { $wanted -notcontains $_ })
+    Set-Content -Encoding ascii -Path $cfg -Value ($wanted + $rest)
+    Write-Host "sshd_config updated: added $($missing -join ', ') (original saved as $cfg.bak)."
 } else {
     Write-Host "sshd_config already restricted."
 }

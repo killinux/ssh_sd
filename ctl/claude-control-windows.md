@@ -59,11 +59,7 @@ Start-Service sshd
 Set-Service -Name sshd -StartupType Automatic
 ```
 
-`Add-WindowsCapability` 要从 Windows 更新下载，在国内或公司网络下可能失败。失败的话改用 winget 安装，装完后服务名同样是 `sshd`：
-
-```powershell
-winget install Microsoft.OpenSSH.Preview
-```
+`Add-WindowsCapability` 要从 Windows 更新下载，在国内或公司网络下经常一直卡住不动。超过 10 分钟就按 Ctrl+C 中断，改用 OpenSSH 官方的 MSI 安装包，步骤见 [windows-setup.md](windows-setup.md) 的“从 MSI 安装 OpenSSH Server”。装完后服务名同样是 `sshd`。
 
 把默认 shell 设成 PowerShell，这样 Claude 发过来的命令按 PowerShell 执行：
 
@@ -82,10 +78,11 @@ notepad C:\ProgramData\ssh\sshd_config
 ```
 ListenAddress 127.0.0.1
 PasswordAuthentication no
+KbdInteractiveAuthentication no
 ```
 
 - `ListenAddress 127.0.0.1`：只接受本机连接，隧道进来的连接就是本机连接。局域网里的其他设备连不上这台 Windows 的 SSH。
-- `PasswordAuthentication no`：只允许密钥登录。
+- `PasswordAuthentication no`、`KbdInteractiveAuthentication no`：只允许密钥登录。只写第一项的话，`keyboard-interactive` 这种登录方式仍然开着。
 - 一定要写在文件开头。文件末尾有 `Match Group administrators` 配置块，写在它后面的设置只对那个组生效。
 
 再关掉安装时自动创建的入站防火墙规则，sshd 只服务本机，用不着它：
@@ -197,7 +194,7 @@ while ($true) {
 '@ | Out-File -Encoding utf8 "C:\ProgramData\ssh-relay\tunnel.ps1"
 ```
 
-注意把脚本里的 `SERVER_IP` 换成实际的 IP。用 winget 装的 OpenSSH 在 `C:\Program Files\OpenSSH\ssh.exe`，脚本里的路径要相应修改。
+注意把脚本里的 `SERVER_IP` 换成实际的 IP。用 MSI 装的 OpenSSH 在 `C:\Program Files\OpenSSH\ssh.exe`，脚本里的路径可以相应修改；系统自带的 `System32\OpenSSH\ssh.exe` 客户端也能用。
 
 注册计划任务，开机时以 SYSTEM 身份运行，然后立即启动：
 
@@ -224,7 +221,9 @@ Start-ScheduledTask -TaskName "ssh-relay-tunnel"
 Get-ScheduledTask -TaskName "ssh-relay-tunnel" | Select-Object TaskName, State
 ```
 
-`State` 是 `Running` 就对了。日志在 `C:\ProgramData\ssh-relay\tunnel.log`，正常时是空的。服务器上 `ss -ltn | grep 2223` 应该又能看到监听。
+`State` 是 `Running` 就对了。服务器上 `ss -ltn | grep 2223` 应该又能看到监听。
+
+日志在 `C:\ProgramData\ssh-relay\tunnel.log`。ssh 连着的时候会独占这个文件，读的时候报“文件正由另一进程使用”是正常的，说明隧道在运行；ssh 断开后就能读了，里面有断开的原因。
 
 ## 第 8 步（Mac）：生成登录 Windows 的密钥和跳转密钥
 
@@ -377,7 +376,7 @@ SSH 只能控制命令行。需要操作 Windows 的图形界面时，可以用�
 | Windows：sshd | `Get-Service sshd` | `Running` |
 | Windows：只监听本机 | `netstat -ano \| findstr ":22 " \| findstr LISTENING` | 只有 `127.0.0.1:22` |
 | Windows：隧道任务 | `Get-ScheduledTask -TaskName ssh-relay-tunnel` | `Running` |
-| Windows：隧道日志 | `Get-Content C:\ProgramData\ssh-relay\tunnel.log -Tail 20` | 空，或只有很久以前的记录 |
+| Windows：隧道日志 | `Get-Content C:\ProgramData\ssh-relay\tunnel.log -Tail 20` | 报“文件正由另一进程使用”（ssh 正连着），或只有很久以前的记录 |
 | 服务器：隧道端口 | `ss -ltn \| grep 2223` | 有 `127.0.0.1:2223` 和 `[::1]:2223` 两行 |
 | Mac：跳转 | `ssh -W localhost:2223 relay-jump-win </dev/null \| head -c 20` | `SSH-2.0-OpenSSH_for_Windows` |
 | Mac：登录 | `ssh win hostname` | Windows 的主机名 |

@@ -97,5 +97,15 @@ Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" |
     Where-Object { $_.CommandLine -like "*$RelayDir*" } |
     ForEach-Object { "  pid $($_.ProcessId)" }
 "tunnel.log (last 15 lines):"
-if (Test-Path $Log) { Get-Content $Log -Tail 15 | ForEach-Object { "  $_" } } else { "  (empty)" }
+if (-not (Test-Path $Log)) {
+    "  (empty)"
+} else {
+    try {
+        $tail = Get-Content $Log -Tail 15 -ErrorAction Stop
+        if ($tail) { $tail | ForEach-Object { "  $_" } } else { "  (empty)" }
+    } catch {
+        # ssh.exe -E keeps the log file locked while the tunnel is connected.
+        "  (locked by the running ssh process - this is normal while the tunnel is connected)"
+    }
+}
 Write-Host "===========================================================================" -ForegroundColor Yellow

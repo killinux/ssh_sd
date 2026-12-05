@@ -60,7 +60,38 @@ powershell -ExecutionPolicy Bypass -File .\setup-sshd.ps1 -ServerIp SERVER_IP -M
 `MAC_PUBKEY` 两边的双引号不能省，公钥里有空格。
 
 - `-ExecutionPolicy Bypass` 只对这一次运行生效，不改系统的执行策略。
-- 安装 OpenSSH Server 要从 Windows 更新下载，可能需要几分钟。装不上的话脚本会提示改用 `winget install Microsoft.OpenSSH.Preview`，装完再运行一次脚本。
+- 安装 OpenSSH Server 要从 Windows 更新下载，正常 1～5 分钟。在国内经常会一直停在 `==> Installing OpenSSH Server` 不动，超过 10 分钟就按 Ctrl+C 中断，按下一节改用 MSI 安装包，装完再运行一次脚本。脚本检测到 sshd 已经存在，会跳过安装。
+
+### 从 MSI 安装 OpenSSH Server
+
+Windows 更新装不上时，用 OpenSSH 官方发布的 MSI 安装包。
+
+1. 打开 <https://github.com/PowerShell/Win32-OpenSSH/releases/latest>，下载 `OpenSSH-Win64-v版本号.msi`（ARM 电脑下载 `ARM64` 那个）。
+
+   浏览器打不开 GitHub 或者很慢的话，可以借 [proxy](../proxy/) 下的代理，经 Mac 下载。`curl.exe` 不能简写成 `curl`，在 Windows PowerShell 里 `curl` 是另一个命令的别名：
+
+   ```powershell
+   $f = "$env:TEMP\OpenSSH-Win64.msi"
+   curl.exe -L --fail -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 -o $f https://github.com/PowerShell/Win32-OpenSSH/releases/download/版本标签/OpenSSH-Win64-v版本号.msi
+   ```
+
+2. 校验文件。GitHub 发布页面上每个文件旁边都有 `sha256:` 开头的校验值，和下面的输出对比，一致才安装：
+
+   ```powershell
+   $f = "下载的 msi 的完整路径"
+   (Get-FileHash $f -Algorithm SHA256).Hash
+   ```
+
+3. 静默安装，十几秒，没有界面：
+
+   ```powershell
+   Start-Process msiexec.exe -ArgumentList "/i `"$f`" /qn /norestart" -Wait
+   Get-Service sshd
+   ```
+
+   能列出 `sshd` 服务就装好了。MSI 版装在 `C:\Program Files\OpenSSH`，配置文件和系统自带的版本一样在 `C:\ProgramData\ssh`，后续脚本两种都支持。
+
+之前中断的 Windows 更新安装，之后可能会在后台自己完成，系统里就有两套 OpenSSH。用 `(Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\sshd).ImagePath` 可以看到服务实际用的是哪一套。两套共用同一份配置，不影响使用。
 
 脚本最后会打印一段 `SEND EVERYTHING BELOW THIS LINE` 之后的内容，大致是：
 
@@ -120,10 +151,10 @@ task state: Running
 ssh processes for the tunnel:
   pid 5678
 tunnel.log (last 15 lines):
-  (empty)
+  (locked by the running ssh process - this is normal while the tunnel is connected)
 ```
 
-`tunnel.log` 里有内容的话，说明 ssh 断开过，日志里有原因。
+ssh 连着的时候会独占日志文件，所以读不出来，这正说明隧道在运行。ssh 断开后日志就能读了，里面有断开的原因，以及每次重连的时间。
 
 这时在服务器上应该能看到隧道端口：
 
@@ -158,7 +189,7 @@ echo test > /tmp/t.txt && scp /tmp/t.txt win:C:/Users/WIN_USER/Desktop/ && ssh w
 |---|---|
 | 安装 OpenSSH Server，服务设为自动启动 | Windows 可选功能、服务 `sshd` |
 | SSH 默认 shell 设为 Windows PowerShell | 注册表 `HKLM:\SOFTWARE\OpenSSH\DefaultShell` |
-| 在 sshd 配置开头加 `ListenAddress 127.0.0.1` 和 `PasswordAuthentication no` | `C:\ProgramData\ssh\sshd_config`，原文件备份为 `sshd_config.bak` |
+| 在 sshd 配置开头加 `ListenAddress 127.0.0.1`、`PasswordAuthentication no`、`KbdInteractiveAuthentication no` | `C:\ProgramData\ssh\sshd_config`，原文件备份为 `sshd_config.bak` |
 | 禁用入站防火墙规则 | 规则 `OpenSSH-Server-In-TCP` |
 | 插电时不睡眠、不休眠 | 电源计划 |
 | 授权 Mac 的公钥 | `C:\ProgramData\ssh\administrators_authorized_keys`、`%USERPROFILE%\.ssh\authorized_keys` |
@@ -171,7 +202,9 @@ echo test > /tmp/t.txt && scp /tmp/t.txt win:C:/Users/WIN_USER/Desktop/ && ssh w
 |---|---|---|
 | 运行脚本报“无法加载，因为在此系统上禁止运行脚本” | 没加 `-ExecutionPolicy Bypass`，或用了 `.\setup-sshd.ps1` 直接运行 | 按文中的写法，用 `powershell -ExecutionPolicy Bypass -File` 运行 |
 | 报 `The script ... cannot be run because it contains a "#requires" statement for running as Administrator` | PowerShell 不是以管理员身份打开的 | 关掉，右键“以管理员身份运行”重新打开 |
-| `setup-sshd.ps1` 报 `OpenSSH Server could not be installed` | 无法从 Windows 更新下载 | `winget install Microsoft.OpenSSH.Preview`，然后重新运行脚本 |
+| `setup-sshd.ps1` 一直停在 `==> Installing OpenSSH Server`，或报 `OpenSSH Server could not be installed` | 无法从 Windows 更新下载，国内很常见 | Ctrl+C 中断，按“从 MSI 安装 OpenSSH Server”安装，然后重新运行脚本 |
+| 读 `tunnel.log` 时报“文件正由另一进程使用” | ssh 连着的时候会独占日志文件 | 正常现象，说明隧道在运行。要看日志就等 ssh 断开，或先 `Stop-ScheduledTask -TaskName ssh-relay-tunnel` 再看，看完 `Start-ScheduledTask` |
+| Mac 上 `ssh win` 的拒绝信息里有 `keyboard-interactive` | sshd 配置缺少 `KbdInteractiveAuthentication no` | 重新运行 `setup-sshd.ps1` |
 | `setup-sshd.ps1` 报 `ssh-keyscan could not reach` | Windows 连不上服务器的 22 端口 | 检查网络；确认 `ssh root@SERVER_IP` 能连上 |
 | `install-tunnel.ps1` 报 `rejected the tunnel key` | 第 3 步还没做，或公钥贴错了 | 检查服务器 `/home/tunnel/.ssh/authorized_keys` 里那一行 |
 | `tunnel.log` 里有 `Bad owner` 或 `UNPROTECTED PRIVATE KEY FILE` | 私钥的属主或权限不对 | 重新运行 `setup-sshd.ps1`，它会修正权限 |
