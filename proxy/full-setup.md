@@ -16,7 +16,7 @@ Claude Code ──HTTP 代理──▶ 0.0.0.0:23128 (tinyproxy, 带密码)
                               Mac 主动连出去并保持连接，断线自动重连
 ```
 
-服务器不能直接当出口，因为它所在的网络访问不了 Claude，所以出口必须是 Mac。
+服务器不能直接当出口，因为它所在的网络访问不了 Claude，所以出口必须是 Mac。每一段的工作原理见 [how-it-works.md](how-it-works.md)。
 
 服务器到 Mac 这一段在 SSH 里加密。Windows 到服务器这一段是普通的 HTTP 代理协议：对话内容仍然是 HTTPS 加密的，但代理密码和访问的域名是明文，Windows 所在的网络能看到。不接受这一点的话，Windows 可以改用 SSH 隧道直接连服务器的 `8888`，见 [windows-usage.md](windows-usage.md) 的“另一种方式”。
 
