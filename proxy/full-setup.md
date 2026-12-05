@@ -291,7 +291,7 @@ firewall-cmd --permanent --add-port=23128/tcp && firewall-cmd --reload
 }
 ```
 
-然后运行 `claude`。详细步骤、登录方法、隐私说明和排错见 [windows-usage.md](windows-usage.md)。
+然后运行 `claude`。详细步骤、登录方法、隐私说明和排错见 [windows-usage.md](windows-usage.md)。客户端是 Mac 的话见 [mac-client.md](mac-client.md)，服务器和出口 Mac 两端不用改。
 
 ## 验证
 

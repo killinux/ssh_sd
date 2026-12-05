@@ -6,7 +6,7 @@
 Windows 上的 Claude Code ──HTTP 代理（带密码）──▶ 中转服务器 ══隧道══▶ Mac ──▶ Claude 服务
 ```
 
-服务器和 Mac 那边的配置见 [full-setup.md](full-setup.md)，本文假设它们已经配好。整条链路的工作原理见 [how-it-works.md](how-it-works.md)。
+服务器和 Mac 那边的配置见 [full-setup.md](full-setup.md)，本文假设它们已经配好。整条链路的工作原理见 [how-it-works.md](how-it-works.md)。客户端是 Mac 的话见 [mac-client.md](mac-client.md)。
 
 ## 约定
 
