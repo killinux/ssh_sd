@@ -31,8 +31,10 @@ Proxy-Authorization: Basic UFJPWFlfVVNFUjpQUk9YWV9QQVNT
 | 情况 | 返回 |
 |---|---|
 | 没带 `Proxy-Authorization` | `407` |
-| 用户名或密码不对 | `401` |
+| 用户名或密码不对 | `401`（tinyproxy 1.11.2；1.11.3 起改为 `407`） |
 | 正确 | 放行 |
+
+这些状态码是代理对 CONNECT 请求的回应。用 curl 查看时要用 `-w "%{http_connect}"`；`%{http_code}` 是目标网站的状态码，代理拒绝时它只会显示 `000`。
 
 公网代理只靠这个密码保护，而 Windows 所在的网络能看到这个密码。
 

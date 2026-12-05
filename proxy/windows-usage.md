@@ -17,16 +17,18 @@ Windows 上的 Claude Code ──HTTP 代理（带密码）──▶ 中转服�
 | `PROXY_USER`、`PROXY_PASS` | 代理的用户名和密码，在服务器上用 `grep ^BasicAuth /etc/tinyproxy/tinyproxy.conf` 查看 |
 
 - 命令和配置里的这几项都要换成实际值。
-- 命令按 cmd 写。用 PowerShell 的话，把 `curl` 换成 `curl.exe`，把 `NUL` 换成 `$null`，把 `%USERPROFILE%` 换成 `$env:USERPROFILE`。
+- 命令按 cmd 写。用 PowerShell 的话，把 `curl` 换成 `curl.exe`，把 `%USERPROFILE%` 换成 `$env:USERPROFILE`。`NUL` 不用换，curl 在 PowerShell 里也认它；不要换成 `$null`，PowerShell 不会把 `$null` 传给 curl，`-o` 会把下一个参数当成文件名。
 - 本文不记录真实 IP 和密码，它们也不要提交到仓库。
 
 ## 第 1 步：验证代理
 
 ```cmd
-curl -s -o NUL -w "%{http_code}" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/
+curl -sS -m 20 -o NUL -w "connect=%{http_connect} code=%{http_code}\n" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/
 ```
 
-输出 `404` 就是通了（这个地址本身没有页面，能拿到 404 说明已经连到 Claude 的服务器）。其他结果看后面的排错。
+输出 `connect=200 code=404` 就是通了（这个地址本身没有页面，能拿到 404 说明已经连到 Claude 的服务器）。其他结果看后面的排错。
+
+`connect` 是代理对 CONNECT 请求的回应，`code` 是 Claude 服务器的回应。代理拒绝请求时（比如密码不对、Mac 那边断了），`code` 一律是 `000`，原因只能从 `connect` 的值和 curl 的报错里看出来。
 
 ## 第 2 步：让 Claude Code 走代理
 
@@ -124,12 +126,13 @@ echo 'restrict,port-forwarding,permitopen="127.0.0.1:8888",command="/bin/false" 
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 验证命令输出 `404` | 正常 | |
-| 输出 `407` | 没带用户名和密码 | 检查地址里有没有 `PROXY_USER:PROXY_PASS@` |
-| 输出 `401` | 用户名或密码错误 | 在服务器上核对 `BasicAuth` 那一行 |
-| 输出 `502` | Windows 到服务器是通的，服务器到 Mac 这一段断了 | 在 Mac 上检查代理和隧道，见 [full-setup.md](full-setup.md) 的排错部分；最常见的原因是 Mac 睡眠或断网 |
-| 输出 `403` | 访问的是 443 以外端口的 HTTPS 地址 | 这是预期行为，代理只放行 443 |
-| 输出 `000` | 连不上服务器的 23128 端口 | 服务器上 `systemctl status tinyproxy` 看代理是否在运行；检查腾讯云安全组是否放行了 23128；Windows 所在网络可能禁止访问外部非常用端口 |
+| 验证命令输出 `connect=200 code=404` | 正常 | |
+| `connect=407` | 没带用户名和密码。服务器上的 tinyproxy 升级到 1.11.3 以后，用户名或密码错误也返回 `407` | 检查地址里有没有 `PROXY_USER:PROXY_PASS@`，再到服务器上核对 `BasicAuth` 那一行 |
+| `connect=401` | 用户名或密码错误（服务器上的 tinyproxy 1.11.2 这样返回） | 在服务器上核对 `BasicAuth` 那一行 |
+| `connect=502` | Windows 到服务器是通的，但服务器本机的 8888 没人监听，也就是 Mac 的隧道断了 | 在 Mac 上检查隧道，见 [full-setup.md](full-setup.md) 的排错部分；最常见的原因是 Mac 睡眠或断网 |
+| `connect=000`，报错 `Proxy CONNECT aborted` | Mac 的隧道是通的，但 Mac 上的 tinyproxy 没在运行 | 在 Mac 上执行 `brew services restart tinyproxy` |
+| `connect=403` | 访问的是 443 以外端口的 HTTPS 地址 | 这是预期行为，代理只放行 443 |
+| `connect=000`，报错 `Failed to connect` 或 `timed out` | 连不上服务器的 23128 端口 | 服务器上 `systemctl status tinyproxy` 看代理是否在运行；检查腾讯云安全组是否放行了 23128；Windows 所在网络可能禁止访问外部非常用端口 |
 | 验证通过，但 `claude` 连不上 | `settings.json` 没生效 | 检查文件路径和 JSON 格式（逗号、引号）；改完要重新启动 `claude` |
 | 密码里有 `@`、`:`、`/` 之类的字符导致解析出错 | 这些字符在 URL 里有特殊含义 | 换一个只含字母和数字的密码 |
 | SSH 方式报 `REMOTE HOST IDENTIFICATION HAS CHANGED` | 本机存着这个 IP 的旧主机密钥 | 核对指纹后执行 `ssh-keygen -R SERVER_IP` 再连 |

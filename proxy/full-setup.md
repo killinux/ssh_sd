@@ -304,8 +304,8 @@ firewall-cmd --permanent --add-port=23128/tcp && firewall-cmd --reload
 | 服务器：端口 | `ss -ltn \| grep 8888` | 有 `127.0.0.1:8888` 和 `[::1]:8888` 两行 |
 | 服务器：经隧道访问 | `curl -s -o /dev/null -w "%{http_code}\n" -x http://127.0.0.1:8888 https://api.anthropic.com/` | `404` |
 | 服务器：公网代理 | `systemctl is-active tinyproxy` 和 `ss -ltn \| grep 23128` | `active`，有 `0.0.0.0:23128` 和 `[::]:23128` 两行 |
-| 任意外网机器：公网代理 | `curl -s -o /dev/null -w "%{http_code}\n" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/` | `404` |
-| Windows：全链路 | `curl -s -o NUL -w "%{http_code}" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/` | `404` |
+| 任意外网机器：公网代理 | `curl -sS -m 20 -o /dev/null -w "connect=%{http_connect} code=%{http_code}\n" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/` | `connect=200 code=404` |
+| Windows：全链路 | `curl -sS -m 20 -o NUL -w "connect=%{http_connect} code=%{http_code}\n" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/` | `connect=200 code=404` |
 
 确认出口是 Mac 的网络，在服务器上执行：
 
@@ -334,15 +334,18 @@ curl -s -x http://127.0.0.1:8888 https://api.ipify.org; echo
 
 常见问题：
 
+公网代理的状态码要看 curl 的 `%{http_connect}`（用验证表里的命令），不要只看 `%{http_code}`：代理拒绝 CONNECT 请求时，`%{http_code}` 一律是 `000`。
+
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 隧道日志里有 `remote port forwarding failed for listen port 8888` | 服务器的 `authorized_keys` 里没放行 8888；或服务器上的旧会话还占着端口 | 检查第 2 步；等 90 秒左右让服务器清理，仍不行就在服务器上执行 `pkill -u tunnel`，两条隧道都会自动重连 |
 | 服务器上 8888 没人监听 | Mac 的隧道没连上 | 看 Mac 上的隧道状态和日志；确认 Mac 没睡眠、没断网 |
 | 服务器上 8888 在监听，但 `curl` 输出 `000` | 隧道通了，Mac 上的 tinyproxy 没在运行 | `brew services restart tinyproxy`，再用 `lsof -nP -iTCP:8888 -sTCP:LISTEN` 确认 |
-| 代理返回 `403 Access violation` | 请求的是 443 以外端口的 HTTPS 地址，被 `ConnectPort` 拦了 | 这是预期行为。确实需要别的端口，就在服务器和 Mac 两边的配置里都加一行 `ConnectPort 端口号` |
-| 公网代理返回 `407` | 请求没带用户名和密码 | 检查客户端的代理地址 |
-| 公网代理返回 `401` | 用户名或密码错误 | 核对服务器配置里的 `BasicAuth` 那一行 |
-| 公网代理返回 `502` | 服务器上的 8888 没人监听，也就是 Mac 的隧道断了 | 按上面“服务器上 8888 没人监听”处理 |
+| 代理返回 `403 Access violation`（`connect=403`） | 请求的是 443 以外端口的 HTTPS 地址，被 `ConnectPort` 拦了 | 这是预期行为。确实需要别的端口，就在服务器和 Mac 两边的配置里都加一行 `ConnectPort 端口号` |
+| 公网代理返回 `407`（`connect=407`） | 请求没带用户名和密码。tinyproxy 1.11.3 及以后，用户名或密码错误也返回 `407` | 检查客户端的代理地址，再核对服务器配置里的 `BasicAuth` 那一行 |
+| 公网代理返回 `401`（`connect=401`） | 用户名或密码错误（tinyproxy 1.11.2 这样返回） | 核对服务器配置里的 `BasicAuth` 那一行 |
+| 公网代理返回 `502`（`connect=502`） | 服务器上的 8888 没人监听，也就是 Mac 的隧道断了 | 按上面“服务器上 8888 没人监听”处理 |
+| 公网代理不返回状态码就断开（`connect=000`，curl 报错 `Proxy CONNECT aborted`） | 服务器上的 8888 在监听，但 Mac 上的 tinyproxy 没在运行 | 按上面“服务器上 8888 在监听，但 `curl` 输出 `000`”处理 |
 | 外网连不上 23128，服务器本机能连 | 安全组或防火墙没放行 | 在云平台安全组放行 TCP 23128；开了 firewalld 的话也要放行 |
 | `dnf install tinyproxy` 一直卡住 | EPEL 官方源在国内很慢 | 按第 6 步改用国内镜像 |
 | Mac 重启后不通 | 没人登录桌面，用户级服务没启动 | 登录桌面，或打开自动登录 |

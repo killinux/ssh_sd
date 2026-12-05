@@ -30,10 +30,12 @@
 ### 第 1 步：验证代理
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/
+curl -sS -m 20 -o /dev/null -w "connect=%{http_connect} code=%{http_code}\n" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/
 ```
 
-输出 `404` 就是通了（这个地址本身没有页面，能拿到 404 说明已经连到 Claude 的服务器）。其他结果看后面的排错。
+输出 `connect=200 code=404` 就是通了（这个地址本身没有页面，能拿到 404 说明已经连到 Claude 的服务器）。其他结果看后面的排错。
+
+`connect` 是代理对 CONNECT 请求的回应，`code` 是 Claude 服务器的回应。代理拒绝请求时（比如密码不对、出口断了），`code` 一律是 `000`，原因只能从 `connect` 的值和 curl 的报错里看出来。
 
 ### 第 2 步：让 Claude Code 走代理
 
@@ -126,8 +128,8 @@ ssh -N -i ~/.ssh/id_ed25519_claude_proxy -o IdentitiesOnly=yes -o ExitOnForwardF
 命令没有任何输出、一直挂着，就是连上了。另开一个终端验证：
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" -x http://127.0.0.1:8888 https://api.anthropic.com/
-# 404
+curl -sS -m 20 -o /dev/null -w "connect=%{http_connect} code=%{http_code}\n" -x http://127.0.0.1:8888 https://api.anthropic.com/
+# connect=200 code=404
 ```
 
 确认后回到第一个终端，按 Ctrl+C 结束。
@@ -242,16 +244,17 @@ networksetup -setsecurewebproxystate "Wi-Fi" off
 
 ## 排错
 
-方式一：
+方式一，按第 1 步验证命令的输出对照：
 
-| 现象 | 原因 | 处理 |
+| 输出 | 原因 | 处理 |
 |---|---|---|
-| 验证命令输出 `404` | 正常 | |
-| 输出 `407` | 没带用户名和密码 | 检查地址里有没有 `PROXY_USER:PROXY_PASS@` |
-| 输出 `401` | 用户名或密码错误 | 在服务器上核对 `BasicAuth` 那一行 |
-| 输出 `502` | 客户端到服务器是通的，服务器到出口 Mac 这一段断了 | 在出口 Mac 上检查代理和隧道，见 [full-setup.md](full-setup.md) 的排错部分；最常见的原因是出口 Mac 睡眠或断网 |
-| 输出 `403` | 访问的是 443 以外端口的 HTTPS 地址 | 这是预期行为，代理只放行 443 |
-| 输出 `000` | 连不上服务器的 23128 端口 | 服务器上 `systemctl status tinyproxy` 看代理是否在运行；检查云平台安全组是否放行了 23128；客户端所在网络可能禁止访问外部非常用端口，这种情况改用方式二 |
+| `connect=200 code=404` | 正常 | |
+| `connect=407` | 没带用户名和密码。服务器上的 tinyproxy 升级到 1.11.3 以后，用户名或密码错误也返回 `407` | 检查地址里有没有 `PROXY_USER:PROXY_PASS@`，再到服务器上核对 `BasicAuth` 那一行 |
+| `connect=401` | 用户名或密码错误（服务器上的 tinyproxy 1.11.2 这样返回） | 在服务器上核对 `BasicAuth` 那一行 |
+| `connect=502` | 客户端到服务器是通的，但服务器本机的 8888 没人监听，也就是出口 Mac 的隧道断了 | 在出口 Mac 上检查隧道，见 [full-setup.md](full-setup.md) 的排错部分；最常见的原因是出口 Mac 睡眠或断网 |
+| `connect=000`，报错 `Proxy CONNECT aborted` | 出口 Mac 的隧道是通的，但出口 Mac 上的 tinyproxy 没在运行 | 在出口 Mac 上执行 `brew services restart tinyproxy` |
+| `connect=403` | 访问的是 443 以外端口的 HTTPS 地址 | 这是预期行为，代理只放行 443 |
+| `connect=000`，报错 `Failed to connect` 或 `timed out` | 连不上服务器的 23128 端口 | 服务器上 `systemctl status tinyproxy` 看代理是否在运行；检查云平台安全组是否放行了 23128；客户端所在网络可能禁止访问外部非常用端口，这种情况改用方式二 |
 
 方式二：
 
@@ -260,8 +263,10 @@ networksetup -setsecurewebproxystate "Wi-Fi" off
 | 日志里有 `Host key verification failed` | `known_hosts` 里没有服务器的记录，或服务器重装过 | 重做第 3 步的手动连接；服务器重装过的话，核对指纹后先执行 `ssh-keygen -R SERVER_IP` |
 | 日志里有 `Permission denied (publickey)` | 服务器上没加公钥，或那一行写错了 | 检查服务器 `~/.ssh/authorized_keys` 里的那一行，整条必须在同一行 |
 | 日志里有 `bind [127.0.0.1]:8888: Address already in use` | 本机 8888 被别的程序占用 | `lsof -nP -iTCP:8888 -sTCP:LISTEN` 找出占用的程序；或者把 `-L` 和 `settings.json` 里的本机端口一起换掉 |
-| 验证命令输出 `000`，日志里有 `open failed: connect failed: Connection refused` | 客户端到服务器是通的，服务器到出口 Mac 这一段断了 | 在出口 Mac 上检查代理和隧道 |
-| 验证命令输出 `000`，日志里有 `administratively prohibited` | 转发的目标和服务器上 `permitopen` 写的不一致 | 两边都要是 `127.0.0.1:8888` |
+| 验证命令报错 `Failed to connect to 127.0.0.1 port 8888` | 本机的隧道服务没在运行，8888 没人监听 | 看隧道状态和日志，命令见下面的“常用命令” |
+| 验证命令报错 `Proxy CONNECT aborted`，隧道日志里有 `open failed: connect failed: Connection refused` | 客户端到服务器是通的，但服务器本机的 8888 没人监听，也就是出口 Mac 的隧道断了 | 在出口 Mac 上检查隧道 |
+| 验证命令报错 `Proxy CONNECT aborted`，隧道日志里有 `administratively prohibited` | 转发的目标和服务器上 `permitopen` 写的不一致 | 两边都要是 `127.0.0.1:8888` |
+| 验证命令报错 `Proxy CONNECT aborted`，隧道日志里没有上面两种报错 | 两段隧道都是通的，但出口 Mac 上的 tinyproxy 没在运行 | 在出口 Mac 上执行 `brew services restart tinyproxy` |
 | `launchctl bootstrap` 报 `Bootstrap failed: 5: Input/output error` | 服务已经加载过 | 先执行 `launchctl bootout gui/$(id -u)/local.claude-proxy-tunnel` 再加载 |
 
 常用命令：
