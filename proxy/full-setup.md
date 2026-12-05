@@ -1,22 +1,32 @@
 # 经中转服务器把 Mac 当作 HTTP 代理：完整配置
 
-一台 Windows 不能直接访问 Claude，家里的 Mac 可以。Mac 在路由器后面，没有公网 IP，所以借一台有公网 IP 的服务器中转：Mac 上跑一个 HTTP 代理，通过反向 SSH 隧道把它映射到服务器的本机端口；Windows 再用 SSH 把自己的本机端口转到服务器的那个端口。
+一台 Windows 不能直接访问 Claude，家里的 Mac 可以。Windows 和 Mac 都没有公网 IP，所以借一台有公网 IP 的服务器中转：
+
+- Mac 上跑一个 HTTP 代理，通过反向 SSH 隧道把它映射到服务器的本机端口 `8888`。
+- 服务器上再跑一个带密码的 HTTP 代理，对公网开放 `23128` 端口，收到的请求全部转给 `8888`。
+- Windows 上只需要把 Claude Code 的代理设成服务器的 `23128`。
 
 ```
-Windows                         中转服务器                       Mac
-127.0.0.1:8888 ══ ssh -L ══▶ localhost:8888 ══ ssh -R ══▶ 127.0.0.1:8888 (tinyproxy) ──▶ Claude
-                                                   ▲
-                                 Mac 主动连出去并保持连接，断线自动重连
+Windows                       中转服务器                                        Mac
+Claude Code ──HTTP 代理──▶ 0.0.0.0:23128 (tinyproxy, 带密码)
+                                   │
+                                   ▼
+                           localhost:8888 ══ ssh -R ══▶ 127.0.0.1:8888 (tinyproxy) ──▶ Claude
+                                                ▲
+                              Mac 主动连出去并保持连接，断线自动重连
 ```
 
-三段都只监听各自的本机地址，代理端口不暴露到公网，Windows 到服务器、服务器到 Mac 的流量都在 SSH 里加密。
+服务器不能直接当出口，因为它所在的网络访问不了 Claude，所以出口必须是 Mac。
+
+服务器到 Mac 这一段在 SSH 里加密。Windows 到服务器这一段是普通的 HTTP 代理协议：对话内容仍然是 HTTPS 加密的，但代理密码和访问的域名是明文，Windows 所在的网络能看到。不接受这一点的话，Windows 可以改用 SSH 隧道直接连服务器的 `8888`，见 [windows-usage.md](windows-usage.md) 的“另一种方式”。
 
 ## 约定
 
 | 名称 | 含义 |
 |---|---|
 | `SERVER_IP` | 中转服务器的公网 IP |
-| `8888` | 代理端口，三台机器上用同一个数字。要换端口，文中所有 `8888` 一起换 |
+| `8888` | Mac 上代理的端口，也是它在服务器本机上的映射端口。要换端口，文中所有 `8888` 一起换 |
+| `23128` | 服务器上对公网开放的代理端口 |
 | `tunnel` | 服务器上隧道专用的账号 |
 | `~/.ssh/id_ed25519_relay` | Mac 上隧道专用的密钥 |
 | `local.ssh-proxy-tunnel` | Mac 上代理隧道服务的名字 |
@@ -37,7 +47,8 @@ Windows                         中转服务器                       Mac
 
 - Mac 能直接访问 Claude。执行 `curl -s -o /dev/null -w "%{http_code}\n" https://api.anthropic.com/`，输出 `404` 即可。
 - Mac 上装了 Homebrew。
-- 服务器和 Mac 的 8888 端口都没被占用。
+- 服务器和 Mac 的 8888 端口、服务器的 23128 端口都没被占用。
+- 服务器是 RHEL 系（本文以 Rocky Linux 9 为例），能安装 EPEL 里的软件包。
 
 ## 第 1 步（Mac）：安装并配置 HTTP 代理
 
@@ -127,7 +138,7 @@ curl -s -o /dev/null -w "%{http_code}\n" -x http://127.0.0.1:8888 https://api.an
 # 404
 ```
 
-只监听 `127.0.0.1` 和 `::1`，说明端口没有暴露到公网，云安全组不用放行 8888。确认后回到 Mac，按 Ctrl+C 结束这条命令。
+只监听 `127.0.0.1` 和 `::1`，说明 8888 没有暴露到公网。这一步的代理没有密码，绝不能对公网开放。确认后回到 Mac，按 Ctrl+C 结束这条命令。
 
 ## 第 4 步（Mac）：把隧道装成后台服务
 
@@ -187,26 +198,100 @@ launchctl print gui/$(id -u)/local.ssh-proxy-tunnel | grep -E 'state|pid'
 
 - Mac 重启后要有人登录桌面，服务才会起来。可以在“系统设置 → 用户与群组”里打开自动登录。开了 FileVault 的话不能自动登录，重启后必须有人在本机输入密码。
 
-## 第 6 步（Windows）：连接并使用
+## 第 6 步（服务器）：搭建带密码的公网代理
 
-开隧道：
+安装 tinyproxy。它在 EPEL 里，先装 `epel-release`：
 
-```cmd
-ssh -N -L 8888:127.0.0.1:8888 root@SERVER_IP
+```bash
+dnf -y install epel-release
+dnf -y install tinyproxy
 ```
 
-让 Claude Code 走代理，在 `C:\Users\用户名\.claude\settings.json` 里写入：
+在国内的服务器上，EPEL 的官方源可能慢到装不上。腾讯云的机器可以临时改用内网镜像，不用改系统的源配置，签名校验照常进行：
+
+```bash
+dnf -y --disablerepo="epel*" \
+  --repofrompath=epel-tx,https://mirrors.tencentyun.com/epel/9/Everything/x86_64/ \
+  --setopt=epel-tx.gpgcheck=1 --setopt=epel-tx.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-9 \
+  install tinyproxy
+```
+
+生成随机的用户名和密码，写入配置并启动：
+
+```bash
+C=/etc/tinyproxy/tinyproxy.conf
+cp -n $C $C.orig
+
+U=u$(tr -dc a-z0-9 </dev/urandom | head -c 8)
+P=$(tr -dc A-Za-z0-9 </dev/urandom | head -c 32)
+
+cat > $C <<EOF
+User tinyproxy
+Group tinyproxy
+Port 23128
+Timeout 600
+MaxClients 50
+DefaultErrorFile "/usr/share/tinyproxy/default.html"
+LogLevel Warning
+BasicAuth $U $P
+ConnectPort 443
+DisableViaHeader Yes
+Upstream http 127.0.0.1:8888
+EOF
+chown root:tinyproxy $C
+chmod 640 $C
+
+systemctl enable --now tinyproxy
+systemctl restart tinyproxy
+grep ^BasicAuth $C
+```
+
+最后一行输出的就是 Windows 要用的用户名和密码。
+
+| 设置 | 作用 |
+|---|---|
+| 不写 `Listen` 和 `Allow` | 监听所有地址，接受任何来源。来源 IP 不做限制，因为 Windows 没有固定的公网 IP，全靠密码保护 |
+| `BasicAuth` | 必须带用户名和密码才能用。密码只用字母和数字，因为它要写进 URL，`@`、`:`、`/` 这类字符会导致解析出错 |
+| `Upstream http 127.0.0.1:8888` | 所有请求都转给 Mac 隧道，服务器自己不直接访问外网 |
+| `ConnectPort 443` | HTTPS 只放行 443 端口 |
+| `DisableViaHeader Yes` | 不加 `Via` 头。tinyproxy 默认不会把客户端 IP 加进请求，所以 Mac 和 Claude 都看不到 Windows 的 IP |
+| `LogLevel Warning` | 只记警告，不记录每次连接，服务器上不会留下 Windows 的 IP |
+| `chmod 640` | 配置里有明文密码，只让 root 和 tinyproxy 读 |
+
+在服务器本机测试：
+
+```bash
+U=$(awk '/^BasicAuth/{print $2}' $C); P=$(awk '/^BasicAuth/{print $3}' $C)
+curl -s -o /dev/null -w "%{http_connect}\n" -x http://127.0.0.1:23128 https://api.anthropic.com/
+# 407（没带密码，被拒）
+curl -s -o /dev/null -w "%{http_code}\n" -x http://$U:$P@127.0.0.1:23128 https://api.anthropic.com/
+# 404（通了）
+curl -s -x http://$U:$P@127.0.0.1:23128 https://api.ipify.org; echo
+# Mac 所在网络的公网 IP
+```
+
+在云平台的安全组里放行 TCP `23128`。如果服务器开了 firewalld，还要执行：
+
+```bash
+firewall-cmd --permanent --add-port=23128/tcp && firewall-cmd --reload
+```
+
+换密码时，重新执行上面生成用户名密码和写配置的那段，然后把新密码同步到 Windows 的 `settings.json`。
+
+## 第 7 步（Windows）：连接并使用
+
+在 `C:\Users\用户名\.claude\settings.json` 里写入，`PROXY_USER` 和 `PROXY_PASS` 换成第 6 步输出的用户名和密码：
 
 ```json
 {
   "env": {
-    "HTTPS_PROXY": "http://127.0.0.1:8888",
-    "HTTP_PROXY": "http://127.0.0.1:8888"
+    "HTTPS_PROXY": "http://PROXY_USER:PROXY_PASS@SERVER_IP:23128",
+    "HTTP_PROXY": "http://PROXY_USER:PROXY_PASS@SERVER_IP:23128"
   }
 }
 ```
 
-详细步骤、登录方法、密钥登录和排错见 [windows-usage.md](windows-usage.md)。
+然后运行 `claude`。详细步骤、登录方法、隐私说明和排错见 [windows-usage.md](windows-usage.md)。
 
 ## 验证
 
@@ -218,7 +303,9 @@ ssh -N -L 8888:127.0.0.1:8888 root@SERVER_IP
 | Mac：隧道服务 | `launchctl print gui/$(id -u)/local.ssh-proxy-tunnel \| grep state` | `state = running` |
 | 服务器：端口 | `ss -ltn \| grep 8888` | 有 `127.0.0.1:8888` 和 `[::1]:8888` 两行 |
 | 服务器：经隧道访问 | `curl -s -o /dev/null -w "%{http_code}\n" -x http://127.0.0.1:8888 https://api.anthropic.com/` | `404` |
-| Windows：全链路 | `curl -s -o NUL -w "%{http_code}" -x http://127.0.0.1:8888 https://api.anthropic.com/` | `404` |
+| 服务器：公网代理 | `systemctl is-active tinyproxy` 和 `ss -ltn \| grep 23128` | `active`，有 `0.0.0.0:23128` 和 `[::]:23128` 两行 |
+| 任意外网机器：公网代理 | `curl -s -o /dev/null -w "%{http_code}\n" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/` | `404` |
+| Windows：全链路 | `curl -s -o NUL -w "%{http_code}" -x http://PROXY_USER:PROXY_PASS@SERVER_IP:23128 https://api.anthropic.com/` | `404` |
 
 确认出口是 Mac 的网络，在服务器上执行：
 
@@ -240,8 +327,10 @@ curl -s -x http://127.0.0.1:8888 https://api.ipify.org; echo
 | 看隧道服务状态 | `launchctl print gui/$(id -u)/local.ssh-proxy-tunnel` |
 | 看隧道日志 | `tail -f ~/Library/Logs/ssh-proxy-tunnel.log` |
 | 重启隧道 | `launchctl kickstart -k gui/$(id -u)/local.ssh-proxy-tunnel` |
-| 服务器上看端口 | `ss -ltnp \| grep 8888` |
-| 服务器上看登录日志 | `journalctl -u sshd --since "10 min ago" \| grep tunnel` |
+| 服务器上看端口 | `ss -ltnp \| grep -E '8888\|23128'` |
+| 服务器上看隧道登录日志 | `journalctl -u sshd --since "10 min ago" \| grep tunnel` |
+| 服务器上看公网代理状态和日志 | `systemctl status tinyproxy`、`journalctl -u tinyproxy -n 50` |
+| 服务器上重启公网代理 | `systemctl restart tinyproxy` |
 
 常见问题：
 
@@ -250,7 +339,12 @@ curl -s -x http://127.0.0.1:8888 https://api.ipify.org; echo
 | 隧道日志里有 `remote port forwarding failed for listen port 8888` | 服务器的 `authorized_keys` 里没放行 8888；或服务器上的旧会话还占着端口 | 检查第 2 步；等 90 秒左右让服务器清理，仍不行就在服务器上执行 `pkill -u tunnel`，两条隧道都会自动重连 |
 | 服务器上 8888 没人监听 | Mac 的隧道没连上 | 看 Mac 上的隧道状态和日志；确认 Mac 没睡眠、没断网 |
 | 服务器上 8888 在监听，但 `curl` 输出 `000` | 隧道通了，Mac 上的 tinyproxy 没在运行 | `brew services restart tinyproxy`，再用 `lsof -nP -iTCP:8888 -sTCP:LISTEN` 确认 |
-| 代理返回 `403 Access violation` | 请求的是 443 以外端口的 HTTPS 地址，被 `ConnectPort` 拦了 | 这是预期行为。确实需要别的端口，就在配置里再加一行 `ConnectPort 端口号` |
+| 代理返回 `403 Access violation` | 请求的是 443 以外端口的 HTTPS 地址，被 `ConnectPort` 拦了 | 这是预期行为。确实需要别的端口，就在服务器和 Mac 两边的配置里都加一行 `ConnectPort 端口号` |
+| 公网代理返回 `407` | 请求没带用户名和密码 | 检查客户端的代理地址 |
+| 公网代理返回 `401` | 用户名或密码错误 | 核对服务器配置里的 `BasicAuth` 那一行 |
+| 公网代理返回 `502` | 服务器上的 8888 没人监听，也就是 Mac 的隧道断了 | 按上面“服务器上 8888 没人监听”处理 |
+| 外网连不上 23128，服务器本机能连 | 安全组或防火墙没放行 | 在云平台安全组放行 TCP 23128；开了 firewalld 的话也要放行 |
+| `dnf install tinyproxy` 一直卡住 | EPEL 官方源在国内很慢 | 按第 6 步改用国内镜像 |
 | Mac 重启后不通 | 没人登录桌面，用户级服务没启动 | 登录桌面，或打开自动登录 |
 | 过一段时间就不通 | Mac 睡眠了 | 做第 5 步 |
 | `launchctl bootstrap` 报 `Bootstrap failed: 5: Input/output error` | 服务已经加载过 | 先执行 `launchctl bootout gui/$(id -u)/local.ssh-proxy-tunnel` 再加载 |
@@ -259,9 +353,12 @@ Windows 一侧的问题见 [windows-usage.md](windows-usage.md)。
 
 ## 安全注意事项
 
-- 代理本身没有密码。服务器上的任何本机用户，以及任何能 SSH 登录服务器的人，都能通过 `localhost:8888` 用 Mac 的网络访问外网。所以服务器的登录凭据要管好：用强密码，条件允许时只用密钥登录。
-- 不要打开服务器的 `GatewayPorts`，不要在云安全组里放行 8888，也不要把 tinyproxy 的 `Listen` 改成 `0.0.0.0`。任何一项都会把一个没有密码的代理暴露出去。
-- 给 Windows 配密钥时，用带 `permitopen` 和 `command="/bin/false"` 限制的写法（见 [windows-usage.md](windows-usage.md)），这样密钥泄露也只能用来连代理。
+- **公网代理的密码是它唯一的保护**。23128 对整个公网开放，一定会被扫到。密码要用随机生成的长密码，泄露后别人就能用 Mac 的 IP 上网，产生的风控和投诉都会落到 Mac 所在的网络上。tinyproxy 不限制密码尝试次数，所以密码不能短。
+- **代理密码在 Windows 到服务器这一段是明文**。Windows 所在网络的管理方能截获它，也能看到访问的是 `api.anthropic.com`。对话内容不受影响，仍然是 HTTPS 加密的。网络不可信时改用 SSH 隧道方式。
+- **8888 上的代理没有密码**。服务器上的任何本机用户，以及任何能登录服务器的人，都能通过 `localhost:8888` 用 Mac 的网络访问外网。不要打开服务器的 `GatewayPorts`，不要在安全组里放行 8888，也不要把 Mac 上 tinyproxy 的 `Listen` 改成 `0.0.0.0`。任何一项都会把一个没有密码的代理暴露出去。
+- **服务器是整套方案的要害**。公网代理的密码明文存在服务器上，Windows 连接时服务器能看到它的 IP，服务器上如果还有能登录 Mac 的密钥，Mac 也会跟着失守。服务器的 root 要用强密码，最好装 fail2ban 防爆破，条件允许时只用密钥登录。
+- 服务器上如果还有别的机器在用密码登录，关闭密码登录（`PasswordAuthentication no`）之前要先给每台机器配好密钥，否则它们会全部连不上。
+- 给 Windows 配 SSH 密钥时，用带 `permitopen` 和 `command="/bin/false"` 限制的写法（见 [windows-usage.md](windows-usage.md)），这样密钥泄露也只能用来连代理。
 - 服务器上如果还有别的机器在用密码登录，关闭密码登录（`PasswordAuthentication no`）之前要先给每台机器配好密钥，否则它们会全部连不上。
 - 密码和私钥不要写进文档，也不要提交到仓库。
 
@@ -277,10 +374,14 @@ brew services stop tinyproxy
 brew uninstall tinyproxy
 ```
 
-服务器，去掉 8888 的放行：
+服务器，停掉公网代理，去掉 8888 的放行：
 
 ```bash
+systemctl disable --now tinyproxy
+dnf -y remove tinyproxy
 sed -i 's/,permitlisten="localhost:8888"//' /home/tunnel/.ssh/authorized_keys
 ```
 
-Windows：删掉 `settings.json` 里的 `env` 代理设置，关掉隧道窗口。配过密钥的话，再把服务器 `authorized_keys` 里对应的那一行删掉。
+再到云平台安全组里删掉 23128 的放行规则。
+
+Windows：删掉 `settings.json` 里的 `env` 代理设置。配过 SSH 密钥的话，再把服务器 `authorized_keys` 里对应的那一行删掉。
