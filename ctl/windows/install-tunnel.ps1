@@ -8,7 +8,7 @@ Run this only after the tunnel public key from setup-sshd.ps1 has been added on 
 Usage (in an elevated PowerShell):
   powershell -ExecutionPolicy Bypass -File .\install-tunnel.ps1 -ServerIp <relay server IP>
 
-Safe to run more than once: it replaces the existing task. See ../windows-setup.md for details.
+Safe to run more than once: it replaces the existing task. See ../install.md for details.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$ServerIp,

@@ -6,7 +6,7 @@ create the reverse-tunnel key, and record the relay server's host key.
 Usage (in an elevated PowerShell):
   powershell -ExecutionPolicy Bypass -File .\setup-sshd.ps1 -ServerIp <relay server IP> -MacPubKey "<contents of ~/.ssh/id_ed25519_win.pub on the Mac>"
 
-Safe to run more than once. See ../windows-setup.md for details.
+Safe to run more than once. See ../install.md for details.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$ServerIp,
@@ -33,7 +33,7 @@ Step "Installing OpenSSH Server"
 if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
     Write-Host "Downloading from Windows Update. This usually takes 1-5 minutes."
     Write-Host "If nothing happens for 10 minutes, press Ctrl+C, install the OpenSSH MSI instead"
-    Write-Host "(see 'Install OpenSSH Server from the MSI' in ctl/windows-setup.md), then run this script again."
+    Write-Host "(see the MSI steps in ctl/install.md), then run this script again."
     $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cap -and $cap.State -ne 'Installed') {
         Add-WindowsCapability -Online -Name $cap.Name | Out-Null
@@ -41,7 +41,7 @@ if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
 }
 if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
     Fail ("OpenSSH Server could not be installed via Windows Update.`n" +
-          "Install the OpenSSH MSI instead (see ctl/windows-setup.md), then run this script again.")
+          "Install the OpenSSH MSI instead (see ctl/install.md), then run this script again.")
 }
 Start-Service sshd
 Set-Service -Name sshd -StartupType Automatic
